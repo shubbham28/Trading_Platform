@@ -21,6 +21,7 @@ from app.session import build_contexts
 from data.base import DataProvider
 from db import repository, session_scope
 from db.session import database_url, get_engine
+from app.auth import engine_auth_middleware, secret_is_configured
 from risk.contracts import AccountRiskLimits
 from risk.gate import RULES
 from db.models import Order
@@ -42,10 +43,23 @@ app = FastAPI(
     version="1.0.0"
 )
 
-# CORS middleware
+# Authentication, added before CORS so that CORS -- added after, and therefore
+# the outer layer -- still attaches its headers to a 401. A rejected request
+# that arrives at the browser without CORS headers is reported as a network
+# error, which hides the real cause.
+app.middleware("http")(engine_auth_middleware)
+
+# CORS. `allow_origins=["*"]` together with `allow_credentials=True` is rejected
+# by browsers anyway, and listing the origins that may call this is part of the
+# same trust boundary as the shared secret above.
+_cors_origins = [
+    origin.strip()
+    for origin in os.getenv("CORS_ORIGINS", "http://localhost:5173").split(",")
+    if origin.strip()
+]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # Configure appropriately for production
+    allow_origins=_cors_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -172,11 +186,22 @@ async def health_check():
         database["reachable"] = False
         database["error"] = str(exc)
 
+    # The health endpoint is open by design, so it reports only whether a
+    # secret is set -- never the secret, and never a hint about its value.
+    authenticated = secret_is_configured()
+
     return {
-        "status": "ok" if database["reachable"] else "degraded",
+        "status": "ok" if (database["reachable"] and authenticated) else "degraded",
         "timestamp": datetime.now().isoformat(),
         "mode": os.getenv("TRADING_MODE", "paper"),
         "database": database,
+        "auth": {
+            "shared_secret_configured": authenticated,
+            **({} if authenticated else {
+                "error": "ENGINE_SHARED_SECRET is not set; every guarded route "
+                         "returns 503."
+            }),
+        },
     }
 
 

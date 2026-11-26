@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { clearToken, getToken } from './auth';
 import type {
   Asset,
   Bar,
@@ -29,6 +30,32 @@ const api = axios.create({
   baseURL: API_BASE_URL,
   timeout: 30000,
 });
+
+// Attach the operator's token to every call. One interceptor rather than a
+// header on each of the ~40 functions below: a call added later is authenticated
+// by default, and forgetting it fails loudly with a 401 instead of quietly
+// going out unauthenticated.
+api.interceptors.request.use((config) => {
+  const token = getToken();
+  if (token) {
+    config.headers.Authorization = `Bearer ${token}`;
+  }
+  return config;
+});
+
+// A 401 means the token is wrong or has been changed server-side. Drop it so
+// the app falls back to the sign-in screen rather than looping through failing
+// requests with a credential that will never work.
+api.interceptors.response.use(
+  (response) => response,
+  (error) => {
+    if (error?.response?.status === 401) {
+      clearToken();
+      window.dispatchEvent(new Event('auth-required'));
+    }
+    return Promise.reject(error);
+  }
+);
 
 // Assets
 export const getAssets = async (status = 'active', assetClass?: string): Promise<Asset[]> => {

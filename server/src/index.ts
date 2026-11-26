@@ -9,6 +9,7 @@ import strategiesRouter from './routes/strategies';
 import backtestRouter from './routes/backtest';
 import pythonBackendRouter from './routes/python-backend';
 import engineRouter from './routes/engine';
+import { requireAuth } from './middleware/auth';
 
 // Load environment variables
 dotenv.config();
@@ -39,6 +40,12 @@ app.get('/health', (req: Request, res: Response) => {
   });
 });
 
+// Everything under /api needs the operator's token. Mounted once, above every
+// router, rather than per route: a route added later is guarded by default,
+// and the failure mode of forgetting it is a 401 rather than an open endpoint.
+// /health stays open above this line so a monitor can reach it.
+app.use('/api', requireAuth);
+
 // API Routes
 app.use('/api/assets', assetsRouter);
 app.use('/api/market-data', marketDataRouter);
@@ -65,11 +72,21 @@ app.use((err: Error, req: Request, res: Response, next: NextFunction) => {
   });
 });
 
-// Start server
-app.listen(PORT, () => {
-  console.log(`🚀 Trading Platform Server running on port ${PORT}`);
-  console.log(`📊 Trading Mode: ${process.env.TRADING_MODE || 'paper'}`);
-  console.log(`🌐 CORS enabled for: ${process.env.CORS_ORIGIN || 'http://localhost:5173'}`);
-});
+// Start server, but only when this file is the process entrypoint.
+//
+// Importing it used to bind port 3001 as a side effect, so a second test file
+// importing the app failed with EADDRINUSE -- the first one worked only because
+// it was the only one. A module that cannot be imported twice is a module that
+// cannot be tested twice.
+const isEntrypoint = typeof require !== 'undefined' && require.main === module;
+
+if (isEntrypoint) {
+  app.listen(PORT, () => {
+    console.log(`🚀 Trading Platform Server running on port ${PORT}`);
+    console.log(`📊 Trading Mode: ${process.env.TRADING_MODE || 'paper'}`);
+    console.log(`🌐 CORS enabled for: ${process.env.CORS_ORIGIN || 'http://localhost:5173'}`);
+    console.log(`🔐 Auth: ${process.env.AUTH_TOKEN ? 'token required' : 'NOT CONFIGURED — every /api route returns 503'}`);
+  });
+}
 
 export default app;

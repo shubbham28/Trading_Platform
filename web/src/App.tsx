@@ -25,6 +25,7 @@ import BacktestsPage from './pages/BacktestsPage';
 import LivePage from './pages/LivePage';
 import KillSwitchButton from './components/KillSwitchButton';
 import ApprovalBadge from './components/ApprovalBadge';
+import TokenGate from './components/TokenGate';
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -56,6 +57,9 @@ function App() {
     <QueryClientProvider client={queryClient}>
       <ThemeProvider theme={darkTheme}>
         <CssBaseline />
+        {/* Nothing below renders until a token is present. The gate is here,
+            above the router, so no page can be reached by URL without one. */}
+        <TokenGate>
         <BrowserRouter>
           <Box sx={{ display: 'flex', flexDirection: 'column', minHeight: '100vh' }}>
             <AppBar position="static">
@@ -146,6 +150,7 @@ function App() {
             </Box>
           </Box>
         </BrowserRouter>
+        </TokenGate>
       </ThemeProvider>
     </QueryClientProvider>
   );
