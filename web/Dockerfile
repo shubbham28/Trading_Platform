@@ -1,4 +1,7 @@
-FROM node:20-alpine AS builder
+# node 24 ships npm 11, which is what generated package-lock.json. Under npm 10
+# (node 20) `npm ci` rejects that lock with "Missing: esbuild@... from lock
+# file" -- the two npm majors resolve optional dependencies differently.
+FROM node:24-alpine AS builder
 
 WORKDIR /app
 

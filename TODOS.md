@@ -49,24 +49,33 @@ unrelated to the correctness work. Decide explicitly, then change once.
 
 ## Phase 2 (persistence and consolidation) — deferred out of scope
 
-### The Postgres schema has never run against Postgres
-No Docker daemon and no local Postgres were available, so the schema is verified
-two ways that do not need a server:
+### The Postgres schema has now run against Postgres — RESOLVED 2026-11-26
+Applied against `postgres:15-alpine` from `docker-compose.yml`. Observed, not
+inferred:
 
-* the models' DDL is compiled for the `postgresql` dialect and asserted on
-  (`tests/test_db_schema.py`), and
-* the migration is rendered offline with `alembic upgrade head --sql` against a
-  Postgres URL (`tests/test_migrations.py`).
+* `alembic upgrade head` applied 0001 and 0002 cleanly on an empty database;
+* `alembic check` reports no drift between the ORM models and the migrated
+  schema — the offline check was right;
+* all 11 tables present, and `orders_status_check` includes `awaiting_approval`,
+  which is the constraint autogenerate could not see changing in Phase 6;
+* the 0002 downgrade was run **with an `awaiting_approval` row present** — the
+  exact case that used to fail. The row resolved to `cancelled`, no
+  `_alembic_tmp_orders` was left behind, and `upgrade head` afterwards restored
+  the schema with no drift;
+* the repository layer was exercised directly against Postgres: JSONB
+  (`parameters`, `symbols`, `risk_limits`) and `numeric` (`capital_budget`,
+  10000.55) round-trip correctly, and `get_kill_switch` / `append_audit` /
+  `recent_audit` work.
 
-That is genuine verification and it caught two real defects: a `SERIAL` primary
-key where the standard is `bigint generated always as identity`, and a partial
-index predicate rendered as `enabled IS 1` — valid SQLite, a hard syntax error on
-Postgres, in the baseline migration.
+Two operational notes:
 
-What it cannot catch is anything only a live server rejects. Before trusting this
-in anything but a test: `docker compose up postgres migrate` and confirm the
-migration applies cleanly. Until someone has done that, treat "the schema works"
-as an inference, not an observation.
+* `docker-compose.yml` now takes `POSTGRES_PORT` and `REDIS_PORT` (defaulting to
+  5432 and 6379) because an unrelated stack on this machine already held both.
+* `requirements-dev.txt` deliberately omits psycopg, so running migrations from
+  the local venv needs `uv pip install "psycopg[binary]==3.1.18"` first. The
+  Docker `migrate` service has it from `requirements.txt`.
+
+Still not done: the test suite itself runs on SQLite — see the next item.
 
 ### The test suite runs on SQLite, not Postgres
 Deliberate — it keeps the suite fast and server-free — but it means jsonb
@@ -356,6 +365,87 @@ at the signal bar's close, annualised minute bars as daily, accumulated VWAP
 across sessions, and let five strategies read the dataset's length. Results are
 not merely optimistic — they describe an algorithm that could not be run.
 Re-run anything that mattered.
+
+## Authentication, supervision and walk-forward — added 2026-11-26
+
+### Auth is in, in two layers — RESOLVED
+The gap was "anyone who can reach the API can approve a live order". It needed
+two answers, not one, because the engine's port was published and the engine is
+the service that actually talks to the broker:
+
+* **BFF** (`server/src/middleware/auth.ts`): every `/api` route requires
+  `Authorization: Bearer $AUTH_TOKEN`. Mounted once above all routers, so a
+  route added later is guarded by default.
+* **Engine** (`python_backend/app/auth.py`): every route but `/health`, `/`
+  and the docs requires `X-Engine-Secret: $ENGINE_SHARED_SECRET`. This answers
+  "are you the BFF?", not "who are you?" — the engine has no users.
+* Both **fail closed**: an unset secret returns 503 on every guarded route. An
+  unset value must never mean "auth is off", which is how this survived six
+  phases.
+* Both compare with a constant-time primitive, so a wrong credential costs the
+  same whatever its first byte.
+* `docker-compose.yml` no longer publishes the engine's port 8000.
+* FastAPI CORS was `allow_origins=["*"]` with credentials — invalid per spec and
+  the same trust boundary. Now `CORS_ORIGINS`, defaulting to localhost:5173.
+* The UI has a token gate; the axios client attaches the token and clears it on
+  any 401. The token lives in sessionStorage, not localStorage, so closing the
+  tab ends the session.
+
+Verified against the running compose stack, not a simulator: `/health` open,
+`/api/bots` and `/api/approvals` 401 without a token and 401 on a wrong one,
+200 with the right one, port 8000 refused from the host, the engine 401 from
+inside the network without the secret and 200 with it.
+
+**Still open:** one token, one operator. There are no accounts, no rotation and
+no expiry. If a second person ever needs access, replace the middleware rather
+than sharing the token.
+
+### The runner is supervised — PARTLY RESOLVED
+`docker-compose.yml` gained a `runner` service behind a `runner` profile, with
+`restart: unless-stopped`:
+
+    RUNNER_BOT_ID=1 docker compose --profile runner up -d runner
+
+One bot, one symbol, one process — unchanged, and `RUNNER_SYMBOL` selects the
+symbol for a multi-symbol bot. A missing `RUNNER_BOT_ID` fails that one service
+loudly rather than breaking `docker compose config` for the whole stack.
+
+**Still open:** D4. Docker restarts the process on this machine; nothing hosts
+it anywhere.
+
+### Walk-forward evaluation — NEW
+`python_backend/app/walkforward.py`. Parameters are chosen on a training window
+and scored only on the window after it; test windows are stitched into one
+out-of-sample curve. It reports `parameter_stability` — how often consecutive
+windows chose the same parameters — because a strategy that needs new
+parameters every window has been re-fitted, not validated.
+
+**Not yet run on real data.** That needs Alpaca credentials, which this machine
+does not have. The next step is the Deflated Sharpe Ratio over `n_candidates`,
+which the harness already records.
+
+### Four defects that stopped the Docker images building — FIXED
+None of these had ever been caught, because the whole suite runs from a local
+venv and the images had never been built:
+
+| Where | Defect |
+|---|---|
+| `server/Dockerfile` | `node:20-alpine` ships npm 10; `package-lock.json` was written by npm 11. `npm ci` rejected it with "Missing: esbuild@0.28.2 from lock file". Now `node:24-alpine`. Same change in `web/Dockerfile`. |
+| `python_backend/Dockerfile` | `python:3.11-slim`, but `pandas-ta==0.4.67b0` requires >=3.12. Now `python:3.12-slim`, matching the venv the suite runs on. |
+| `requirements.txt` | `pandas-ta` conflicted with the `numpy` pin and made the file uninstallable — and nothing imports it; every indicator is hand-written in `indicators/technical.py`. Removed. |
+| `requirements.txt` | `sentencepiece==0.1.99` has no wheel for 3.12 and its source build needs cmake. Bumped to 0.2.0. |
+| `server/src/index.ts` | `app.listen()` ran on import, so a second test file importing the app failed with EADDRINUSE. Now guarded on being the entrypoint. |
+
+`requirements.txt` is still stale in a way worth knowing about: it pins
+`numpy==1.26.4` and `pandas==2.2.0`, while the venv the 545 tests actually run
+on has numpy 2.5.2 and pandas 3.0.5. The image and the test environment are not
+the same environment. Left alone deliberately — aligning them will move
+numbers, and that deserves its own change.
+
+Also worth noting: `torch`, `transformers` and `sentencepiece` are in
+`requirements.txt` for the FinBERT news tester alone, and they are most of the
+engine image's size. The engine and the runner import none of them. Splitting
+them into a `requirements-news.txt` would cut the image substantially.
 
 ## All six phases are done
 

@@ -2,7 +2,10 @@ fastapi==0.110.0
 uvicorn[standard]==0.27.1
 pandas==2.2.0
 numpy==1.26.4
-pandas-ta==0.4.67b0
+# pandas-ta removed: nothing imports it -- every indicator in this project is
+# implemented in indicators/technical.py -- and its pin conflicts with the
+# numpy pin below, which made this file uninstallable and the Docker image
+# unbuildable. Re-add it with a compatible numpy if something ever uses it.
 alpaca-py==0.21.0
 pydantic==2.6.1
 python-dotenv==1.0.1
@@ -20,4 +23,6 @@ matplotlib==3.8.2
 plotly==5.18.0
 transformers==4.38.0
 torch==2.2.0
-sentencepiece==0.1.99
+# 0.2.0, not 0.1.99: the older pin has no wheel for Python 3.12 and its
+# source build needs cmake, which this image does not have.
+sentencepiece==0.2.0

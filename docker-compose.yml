@@ -1,4 +1,3 @@
-version: '3.8'
 
 services:
   postgres:
@@ -9,7 +8,7 @@ services:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres
     ports:
-      - "5432:5432"
+      - "${POSTGRES_PORT:-5432}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     # Without a healthcheck, dependants start as soon as the container exists,
@@ -27,7 +26,7 @@ services:
     image: redis:7-alpine
     container_name: trading-platform-redis
     ports:
-      - "6379:6379"
+      - "${REDIS_PORT:-6379}:6379"
     volumes:
       - redis_data:/data
     networks:
@@ -59,8 +58,17 @@ services:
     environment:
       - TRADING_MODE=paper
       - DATABASE_URL=postgresql+psycopg://postgres:postgres@postgres:5432/trading_platform
-    ports:
-      - "8000:8000"
+      # The engine refuses every guarded route without this. It is a shared
+      # secret with the BFF, not a user credential.
+      - ENGINE_SHARED_SECRET=${ENGINE_SHARED_SECRET:?set ENGINE_SHARED_SECRET in .env}
+      - CORS_ORIGINS=${CORS_ORIGINS:-http://localhost:5173}
+    # Port 8000 is deliberately NOT published. The engine is the service that
+    # approves live orders; it is reachable only from the compose network, and
+    # the BFF is the only thing on it that calls the engine. To debug it from
+    # the host, run `docker compose port` or attach to the container instead of
+    # re-opening this.
+    expose:
+      - "8000"
     depends_on:
       postgres:
         condition: service_healthy
@@ -84,6 +92,11 @@ services:
       - NODE_ENV=production
       - PORT=3001
       - PYTHON_BACKEND_URL=http://python-backend:8000
+      # The operator's token. Unset means every /api route returns 503 -- the
+      # server refuses to run unauthenticated rather than defaulting to open.
+      - AUTH_TOKEN=${AUTH_TOKEN:?set AUTH_TOKEN in .env}
+      - ENGINE_SHARED_SECRET=${ENGINE_SHARED_SECRET:?set ENGINE_SHARED_SECRET in .env}
+      - CORS_ORIGIN=${CORS_ORIGIN:-http://localhost:5173}
     ports:
       - "3001:3001"
     depends_on:
@@ -102,6 +115,45 @@ services:
       - "5173:80"
     depends_on:
       - server
+    networks:
+      - trading-network
+
+  # The bot runner. One bot, one symbol, one process -- see runner/main.py for
+  # why. `restart: unless-stopped` is the whole of "something keeps it alive":
+  # a crash takes down one symbol and Docker brings it back, rather than the
+  # process simply being gone.
+  #
+  # Behind a profile so `docker compose up` does not start trading. Run it with:
+  #   RUNNER_BOT_ID=1 docker compose --profile runner up -d runner
+  # For a second symbol, copy this service rather than adding symbols to it.
+  runner:
+    build:
+      context: ./python_backend
+      dockerfile: Dockerfile
+    container_name: trading-platform-runner
+    profiles: ["runner"]
+    # The doubled dollar signs keep compose from interpolating these: they are
+    # expanded by the container's shell at start, so a missing RUNNER_BOT_ID
+    # fails this one service loudly instead of breaking `docker compose config`
+    # for the whole stack -- which a compose-level required-variable marker
+    # does, profile or no profile.
+    command:
+      - sh
+      - -c
+      - exec python -m runner.main --bot-id "$${RUNNER_BOT_ID:?set RUNNER_BOT_ID}" $${RUNNER_SYMBOL:+--symbol "$$RUNNER_SYMBOL"}
+    environment:
+      - TRADING_MODE=paper
+      - DATABASE_URL=postgresql+psycopg://postgres:postgres@postgres:5432/trading_platform
+      - RUNNER_BOT_ID=${RUNNER_BOT_ID:-}
+      - RUNNER_SYMBOL=${RUNNER_SYMBOL:-}
+    env_file:
+      - ./python_backend/.env
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
     networks:
       - trading-network
 

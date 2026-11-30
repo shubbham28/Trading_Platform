@@ -31,7 +31,13 @@ export const proxyToPython = async (
       url: `${engineUrl()}${endpoint}`,
       data: req.body,
       params: req.query,
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        // Identifies this BFF to the engine. The engine refuses without it, so
+        // a missing secret shows up as a 503 from the engine rather than as an
+        // unauthenticated call succeeding.
+        'X-Engine-Secret': process.env.ENGINE_SHARED_SECRET || '',
+      },
     });
 
     res.status(response.status).json(response.data);

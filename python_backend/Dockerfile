@@ -1,4 +1,7 @@
-FROM python:3.11-slim
+# 3.12, not 3.11: pandas-ta 0.4.67b0 in requirements.txt requires >=3.12, so
+# this image could never have built. The test suite runs on 3.12 locally, which
+# is why nothing caught it.
+FROM python:3.12-slim
 
 WORKDIR /app
 

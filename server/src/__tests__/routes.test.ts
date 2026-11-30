@@ -46,6 +46,19 @@ const FRONTEND_GET_PATHS = [
   '/api/approvals',
 ];
 
+/**
+ * Every /api call now needs the operator's token. `authed` attaches it so these
+ * reachability tests keep testing reachability rather than authentication --
+ * which has its own file, `auth.test.ts`, where the header is deliberately
+ * absent.
+ */
+const TOKEN = 'test-operator-token';
+const authed = (target: any) => {
+  const method = (name: 'get' | 'post') => (url: string) =>
+    (request(target) as any)[name](url).set('Authorization', `Bearer ${TOKEN}`);
+  return { get: method('get'), post: method('post') };
+};
+
 let engine: http.Server;
 let app: any;
 const seen: Array<{ method: string; url: string }> = [];
@@ -67,6 +80,9 @@ beforeAll(async () => {
   delete process.env.ALPACA_API_KEY;
   delete process.env.ALPACA_API_SECRET;
 
+  process.env.AUTH_TOKEN = TOKEN;
+  process.env.ENGINE_SHARED_SECRET = 'test-engine-secret';
+
   app = (await import('../index')).default;
 });
 
@@ -84,7 +100,7 @@ describe('the server starts without Alpaca credentials', () => {
 
 describe('every path the frontend calls is mounted', () => {
   it.each(FRONTEND_GET_PATHS)('%s is not a 404', async (path) => {
-    const response = await request(app).get(path);
+    const response = await authed(app).get(path);
     expect(response.status).not.toBe(404);
   });
 });
@@ -100,7 +116,7 @@ describe('engine routes are forwarded verbatim', () => {
     ['/api/approvals', '/approvals'],
   ])('%s reaches the engine at %s', async (clientPath, enginePath) => {
     seen.length = 0;
-    await request(app).get(clientPath);
+    await authed(app).get(clientPath);
     expect(seen.map((r) => r.url)).toContain(enginePath);
   });
 
@@ -108,13 +124,13 @@ describe('engine routes are forwarded verbatim', () => {
     // A BFF that rewrites a payload becomes a second place where the API shape
     // is defined, and the two drift. That drift is what broke the strategy
     // dropdown.
-    const response = await request(app).get('/api/bots');
+    const response = await authed(app).get('/api/bots');
     expect(response.body).toEqual({ stub: true, path: '/bots' });
   });
 
   it('forwards query strings', async () => {
     seen.length = 0;
-    await request(app).get('/api/audit?event_type=fill&limit=5');
+    await authed(app).get('/api/audit?event_type=fill&limit=5');
     expect(seen.some((r) => r.url?.includes('event_type=fill'))).toBe(true);
   });
 });
@@ -124,7 +140,7 @@ describe('the backtest route normalises field names', () => {
     // Without this the engine silently falls back to its defaults and runs a
     // backtest over the wrong dates with the wrong capital.
     seen.length = 0;
-    const response = await request(app).post('/api/backtest').send({
+    const response = await authed(app).post('/api/backtest').send({
       symbol: 'aapl',
       strategyId: 'sma_crossover',
       startDate: '2025-01-02',
@@ -137,7 +153,7 @@ describe('the backtest route normalises field names', () => {
 
   it('rejects a request missing required fields rather than passing it on', async () => {
     seen.length = 0;
-    const response = await request(app).post('/api/backtest').send({ symbol: 'AAPL' });
+    const response = await authed(app).post('/api/backtest').send({ symbol: 'AAPL' });
     expect(response.status).toBe(400);
     expect(response.body.error).toMatch(/Missing required fields/);
     expect(seen).toHaveLength(0);
@@ -152,7 +168,7 @@ describe('an unreachable engine is not reported as an empty result', () => {
     const good = process.env.PYTHON_BACKEND_URL;
     process.env.PYTHON_BACKEND_URL = 'http://127.0.0.1:1';
     try {
-      const response = await request(app).get('/api/bots');
+      const response = await authed(app).get('/api/bots');
       expect(response.status).toBe(503);
       expect(response.body.error).toMatch(/unavailable/i);
     } finally {
@@ -163,7 +179,7 @@ describe('an unreachable engine is not reported as an empty result', () => {
 
 describe('unknown routes still 404', () => {
   it('so the reachability tests above mean something', async () => {
-    const response = await request(app).get('/api/definitely-not-a-route');
+    const response = await authed(app).get('/api/definitely-not-a-route');
     expect(response.status).toBe(404);
   });
 });

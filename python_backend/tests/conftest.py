@@ -209,3 +209,43 @@ def db_session(sqlite_engine):
     finally:
         session.rollback()
         session.close()
+
+
+# -- engine authentication -------------------------------------------------
+#
+# The engine refuses every guarded route without `ENGINE_SHARED_SECRET`, by
+# design: an unset secret must not mean "auth is off". That would make the whole
+# suite 503, so the secret is set here and every TestClient sends it.
+#
+# Patching TestClient's default headers rather than editing ~500 call sites is
+# deliberate, but it has a cost worth stating: a test that forgets the header no
+# longer fails. `tests/test_engine_auth.py` therefore removes the header
+# explicitly and asserts the rejection, so the middleware is still proved to
+# refuse rather than assumed to.
+
+TEST_ENGINE_SECRET = 'test-engine-secret'
+
+
+@pytest.fixture(autouse=True)
+def _engine_secret(monkeypatch):
+    monkeypatch.setenv('ENGINE_SHARED_SECRET', TEST_ENGINE_SECRET)
+
+
+def pytest_configure(config):
+    """Give every TestClient the shared secret unless it was given one."""
+    try:
+        from fastapi.testclient import TestClient
+    except ImportError:  # fastapi is optional for parts of the suite
+        return
+
+    from app.auth import HEADER
+
+    original_init = TestClient.__init__
+
+    def patched_init(self, *args, **kwargs):
+        headers = dict(kwargs.get('headers') or {})
+        headers.setdefault(HEADER, TEST_ENGINE_SECRET)
+        kwargs['headers'] = headers
+        original_init(self, *args, **kwargs)
+
+    TestClient.__init__ = patched_init
